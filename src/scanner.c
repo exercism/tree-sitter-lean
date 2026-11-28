@@ -303,8 +303,27 @@ static bool scan_raw_string_after_r(TSLexer *lexer) {
  * participate — they're skipped, and we use the indent of the next
  * real content line.
  */
+static bool match_word(TSLexer *lexer, const char *word) {
+  for (const char *p = word; *p; p++) {
+    if (lexer->lookahead != *p) return false;
+    advance(lexer);
+  }
+  return !is_id_rest(lexer->lookahead);
+}
+
+/* Peeks at the word starting the next line. It advances the lexer, so
+   the caller marks the token end before calling it. */
+static bool starts_continuation_keyword(TSLexer *lexer) {
+  switch (lexer->lookahead) {
+    case 'e': return match_word(lexer, "else");
+    case 'c': return match_word(lexer, "catch");
+    case 'f': return match_word(lexer, "finally");
+    default:  return false;
+  }
+}
+
 static bool scan_layout(struct Scanner *scanner, TSLexer *lexer,
-                        const bool *valid_symbols) {
+                        const bool *valid_symbols, bool *peeked) {
   if (!(valid_symbols[INDENT]
      || valid_symbols[DEDENT]
      || valid_symbols[NEWLINE])) {
@@ -320,6 +339,12 @@ static bool scan_layout(struct Scanner *scanner, TSLexer *lexer,
 
   /* If we're not at a newline (or EOF), no layout token applies. */
   if (lexer->lookahead != '\n' && !lexer->eof(lexer)) return false;
+
+  /* DEDENT is zero-width: it ends here, before the line break, so the
+     next call sees the same line break again. That lets a block close
+     and the enclosing block still get the NEWLINE that separates its
+     next item (`for x in xs do` / body / next statement). */
+  lexer->mark_end(lexer);
 
   uint32_t indent = 0;
   bool saw_newline = false;
@@ -363,6 +388,7 @@ static bool scan_layout(struct Scanner *scanner, TSLexer *lexer,
   if (indent > top) {
     if (valid_symbols[INDENT]) {
       array_push(&scanner->indents, (uint16_t)indent);
+      lexer->mark_end(lexer);
       lexer->result_symbol = INDENT;
       return true;
     }
@@ -377,7 +403,14 @@ static bool scan_layout(struct Scanner *scanner, TSLexer *lexer,
     lexer->result_symbol = DEDENT;
     return true;
   }
+  /* A line that starts with `else`, `catch` or `finally` continues the
+     `if`/`try` above it at the same column, so it gets no NEWLINE. */
   if (indent == top && valid_symbols[NEWLINE]) {
+    lexer->mark_end(lexer);
+    if (starts_continuation_keyword(lexer)) {
+      *peeked = true;
+      return false;
+    }
     lexer->result_symbol = NEWLINE;
     return true;
   }
@@ -393,7 +426,11 @@ static bool scan(struct Scanner *scanner, TSLexer *lexer,
   /* Layout tokens have to be considered before the whitespace skip —
      they're triggered by newlines and leading-line indentation. */
   if (valid_symbols[INDENT] || valid_symbols[DEDENT] || valid_symbols[NEWLINE]) {
-    if (scan_layout(scanner, lexer, valid_symbols)) return true;
+    bool peeked = false;
+    if (scan_layout(scanner, lexer, valid_symbols, &peeked)) return true;
+    /* The lexer has moved past the peeked keyword, so nothing else can
+       be scanned from here; the internal lexer takes over. */
+    if (peeked) return false;
   }
 
   /* Skip plain whitespace so the rest of the scanner's view matches

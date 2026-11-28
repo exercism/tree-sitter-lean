@@ -155,3 +155,35 @@ example : True := by simp [*, foo]
           arg: (list_lit
             (star)
             (identifier)))))))
+
+==============
+Nested by block followed by a sibling tactic
+==============
+
+theorem t : a = b := by
+  have h : a = b := by
+    exact foo
+  exact h
+
+---
+
+(module
+  (declaration
+    (theorem
+      (identifier)
+      (binary_op
+        (identifier)
+        (identifier))
+      (by
+        (have
+          (identifier)
+          (binary_op
+            (identifier)
+            (identifier))
+          (by
+            (app
+              (identifier)
+              (identifier))))
+        (app
+          (identifier)
+          (identifier))))))
